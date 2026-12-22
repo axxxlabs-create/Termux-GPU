@@ -46,3 +46,12 @@ GPU_LAYERS=99 AI_THREADS=3 AI_CONTEXT=1024 AI_BATCH=32 AI_TOKENS=256 axai-gpu ru
 ```
 
 The wrapper is selected per process with `VK_DRIVER_FILES`. No root or SELinux changes required. Stop other inference workers before benchmarking. Full offloading is a request, not a guarantee of speed or stability.
+
+
+## Tested devices
+
+| Device | Model | OS | SoC | GPU | Status |
+|---|---|---|---|---|---|
+| Motorola Moto G Play (2026) | XT2615V | Android 16 | MediaTek MT6835 | Mali-G57 MC2 | Vulkan enumeration and llama.cpp GPU benchmark reported successful |
+
+Termux F-Droid 0.118.3; llama-cpp and llama-cpp-backend-vulkan 1.2.0; pipetto-crypto-vulkan-icd-wrapper 0.0.2. Device and software details are from the reported test environment. Only this device has been tested in the documented workflow; other devices are unverified. The AIO installer itself has not been confirmed end-to-end on the phone.
