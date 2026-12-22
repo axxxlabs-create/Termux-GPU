@@ -68,3 +68,18 @@ Default profile: 99 GPU layers, 2 threads, context 512, batch and microbatch 16,
 Both results were reported directly from the device. The first returned exit code 0. Interactive model loading and exit also succeeded; interactive generation and sustained thermal stability remain unverified. Workloads differ from the original benchmark, so speedups are not controlled comparisons.
 
 Run `axai-gpu repair` to repeat setup, `axai-gpu auto` for GPU with CPU restart on nonzero process exit, or `axai-gpu bench 99` for the safe benchmark. Use `AI_BENCH_DIR=/path/to/previous/results axai-gpu bench 99` to resume matching benchmark configurations. Successful primary runs are skipped; reduced-workload retries are recorded separately. CPU fallback starts a new session and requires --device none. Android killing the entire Termux process cannot be recovered by this script. Installer checks GGUF header only; no full checksum verification. Version 1.1.0 source committed; end-to-end device testing pending.
+
+## 1.2.0 — Adaptive hardware selection
+
+Latest reported matched workload comparison (pp64/tg32, 2 threads, batch/microbatch 16):
+
+| Backend | Mean prompt t/s | Mean generation t/s |
+|---|---:|---:|
+| CPU (--device none) | 28.17 | 5.825 |
+| Vulkan (99 layers) | 2.405 | 3.33 |
+
+CPU generation was 74.9% faster in this short test. These values are from the prior benchmark summary, not independently revalidated against raw logs for this commit.
+
+`axai-gpu auto` tunes on first use of each model, then caches the winning backend and thread count. `axai-gpu tune` repeats tuning; `axai-gpu profile` displays the selected mode, threads and generation tokens/s. Candidates are 1–4 threads, CPU and full Vulkan offload (if detected), with matched pp64/tg32 and two repetitions. Selection maximizes generation throughput, not energy efficiency or prompt throughput. Raw candidate logs and TSV results are saved under `$PREFIX/var/ai/benchmarks/`; profiles under `$PREFIX/var/ai/profiles/`. Profiles are keyed by model path, size, modification time, SoC, architecture, package versions and repacking setting, not a full model hash. Default cooldown is 30 seconds. Stop other inference workers before tuning.
+
+Auto mode retries the alternate backend once on nonzero exit, except exit 130/143. It does not restore chat history or recover if Android kills the parent shell. Fallback uses two threads. Explicit `run` and `cpu` bypass tuning. Installation retains the 1.1.0 repair and smoke-test workflow. The installer and new tuning code require on-device validation; no sustained thermal or power measurements are claimed.
