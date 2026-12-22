@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
-
+pkg install glibc-repo termux-apt-repo tur-repo  root-repo xll-repo
 set -euo pipefail
 : "${PREFIX:?Run inside Termux}"
 ROOT="$PREFIX/var/ai"
