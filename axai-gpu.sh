@@ -1,9 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
 
-pkg update -y && pkg upgrade -y
-pkg install -y root-repo x11-repo glibc-repo
-pkg update -y
-
 set -euo pipefail
 : "${PREFIX:?Run inside Termux}"
 ROOT="$PREFIX/var/ai"
@@ -13,14 +9,52 @@ mkdir -p "$ROOT/models" "$ROOT/datasets" "$ROOT/benchmarks"
 gpu_env() { unset LD_PRELOAD VK_ICD_FILENAMES; export VK_DRIVER_FILES="$ICD"; }
 need() { command -v "$1" >/dev/null || { echo "Missing $1; run $0 install" >&2; exit 1; }; }
 check_model() { [[ -r "$MODEL" && $(head -c 4 "$MODEL") == GGUF ]] || { echo "Invalid or missing GGUF: $MODEL" >&2; exit 1; }; }
-case "${1:-help}" in
- install)
-  apt-get -s install llama-cpp llama-cpp-backend-vulkan vulkan-tools pipetto-crypto-vulkan-icd-wrapper
-  read -rp 'Proceed if the package changes above are acceptable? [y/N] ' answer
-  [[ "$answer" == y || "$answer" == Y ]] || exit 0
-  apt-get install llama-cpp llama-cpp-backend-vulkan vulkan-tools pipetto-crypto-vulkan-icd-wrapper
-  install -m 755 "$0" "$PREFIX/bin/axai-gpu"
-  "$PREFIX/bin/axai-gpu" detect ;;
+case "${1:-install}" in
+ install|repair)
+  LOG="$ROOT/install.log"
+  exec > >(tee -a "$LOG") 2>&1
+  echo "Setup started: $(date)"
+  [[ "$(uname -m)" == aarch64 ]] || { echo "Only ARM64 tested"; exit 1; }
+  export DEBIAN_FRONTEND=noninteractive
+  retry() { local i; for i in 1 2 3; do "$@" && return 0; sleep 5; done; return 1; }
+  dpkg --configure -a
+  retry apt-get update
+  packages=(curl llama-cpp llama-cpp-backend-vulkan vulkan-tools pipetto-crypto-vulkan-icd-wrapper)
+  if ! apt-get check; then
+    apt-get -s --no-remove -f install
+    retry apt-get -y --no-remove -f install
+  fi
+  apt-get -s --no-remove install "${packages[@]}"
+  retry apt-get -y --no-remove install "${packages[@]}"
+  mkdir -p "$ROOT/models/deepseek" "$PREFIX/etc/axai"
+  DEFAULT="$ROOT/models/deepseek/DeepSeek-R1-1.5B-Q4_K_M.gguf"
+  URL="https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf"
+  if [[ ! -s "$DEFAULT" ]]; then
+    retry curl -fL --retry 3 -C - "$URL" -o "$DEFAULT.part"
+    [[ $(head -c 4 "$DEFAULT.part") == GGUF ]] || { echo "Invalid model download"; exit 1; }
+    mv "$DEFAULT.part" "$DEFAULT"
+  fi
+  [[ $(head -c 4 "$DEFAULT") == GGUF ]] || { echo "Existing model invalid; preserved for manual inspection"; exit 1; }
+  gpu_env
+  MODE=cpu
+  if [[ -r "$ICD" ]] && vulkaninfo --summary > "$ROOT/vulkan.log" 2>&1 && llama-cli --list-devices > "$ROOT/devices.log" 2>&1 && grep -q 'Vulkan[0-9]' "$ROOT/devices.log" && ! grep -Eqi 'llvmpipe|swiftshader|lavapipe' "$ROOT/devices.log"; then
+    MODE=gpu
+  fi
+  printf 'AI_MODE=%s\nGPU_LAYERS=99\nAI_THREADS=3\nAI_CONTEXT=1024\nAI_BATCH=32\nAI_TOKENS=256\n' "$MODE" > "$PREFIX/etc/axai/gpu.conf.tmp"
+  mv "$PREFIX/etc/axai/gpu.conf.tmp" "$PREFIX/etc/axai/gpu.conf"
+  if [[ "$(realpath "$0")" != "$PREFIX/bin/axai-gpu" ]]; then
+    install -m 755 "$0" "$PREFIX/bin/axai-gpu"
+  fi
+  echo "Setup complete. Selected mode: $MODE. Model header verified; full inference not yet tested."
+  echo "Run: axai-gpu auto"
+  echo "Logs: $LOG" ;;
+ auto)
+  shift
+  if [[ -r "$PREFIX/etc/axai/gpu.conf" ]] && grep -qx 'AI_MODE=gpu' "$PREFIX/etc/axai/gpu.conf"; then
+    exec "$0" run "$@"
+  else
+    exec "$0" cpu "$@"
+  fi ;;
  detect)
   gpu_env; need vulkaninfo; need llama-cli
   vulkaninfo --summary; llama-cli --list-devices ;;
@@ -54,7 +88,9 @@ case "${1:-help}" in
   dpkg -l | grep -E 'llama|vulkan' || true
   llama-cli --list-devices ;;
  help|*) cat <<'HELP'
-axai-gpu install     Install GPU packages and launcher
+axai-gpu install     Install or repair packages, model and launcher
+axai-gpu repair      Repeat setup safely
+axai-gpu auto        Launch selected hardware mode
 axai-gpu detect      Identify Vulkan hardware
 axai-gpu models      List local GGUF models
 axai-gpu run         GPU interactive chat (99 layers)
