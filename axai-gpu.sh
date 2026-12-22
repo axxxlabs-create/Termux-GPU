@@ -1,4 +1,9 @@
 #!/data/data/com.termux/files/usr/bin/bash
+
+pkg update -y && pkg upgrade -y
+pkg install -y root-repo x11-repo
+pkg update -y
+
 set -euo pipefail
 : "${PREFIX:?Run inside Termux}"
 ROOT="$PREFIX/var/ai"
