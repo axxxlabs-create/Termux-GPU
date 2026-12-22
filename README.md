@@ -42,7 +42,7 @@ Full offloading was fastest in this reported sweep: 10.59x the zero-layer Vulkan
 ## Recommended GPU profile
 
 ```bash
-GPU_LAYERS=99 AI_THREADS=3 AI_CONTEXT=1024 AI_BATCH=32 AI_TOKENS=256 axai-gpu run
+GPU_LAYERS=99 AI_THREADS=2 AI_CONTEXT=512 AI_BATCH=16 AI_UBATCH=16 AI_TOKENS=128 axai-gpu run
 ```
 
 The wrapper is selected per process with `VK_DRIVER_FILES`. No root or SELinux changes required. Stop other inference workers before benchmarking. Full offloading is a request, not a guarantee of speed or stability.
@@ -55,3 +55,16 @@ The wrapper is selected per process with `VK_DRIVER_FILES`. No root or SELinux c
 | Motorola Moto G Play (2026) | XT2615V | Android 16 | MediaTek MT6835 | Mali-G57 MC2 | Vulkan enumeration and llama.cpp GPU benchmark reported successful |
 
 Termux F-Droid 0.118.3; llama-cpp and llama-cpp-backend-vulkan 1.2.0; pipetto-crypto-vulkan-icd-wrapper 0.0.2. Device and software details are from the reported test environment. Only this device has been tested in the documented workflow; other devices are unverified. The AIO installer itself has not been confirmed end-to-end on the phone.
+
+## Version 1.1.0 — Mali Safe Mode
+
+Default profile: 99 GPU layers, 2 threads, context 512, batch and microbatch 16, output 128, LLAMA_ARG_REPACK=0.
+
+| Benchmark | Prompt t/s | Generation t/s |
+|---|---:|---:|
+| pp32/tg16 | 2.37 | 3.49 |
+| pp64/tg32 | 2.41 | 3.48 |
+
+Both results were reported directly from the device. The first returned exit code 0. Interactive model loading and exit also succeeded; interactive generation and sustained thermal stability remain unverified. Workloads differ from the original benchmark, so speedups are not controlled comparisons.
+
+Run `axai-gpu repair` to repeat setup, `axai-gpu auto` for GPU with CPU restart on nonzero process exit, or `axai-gpu bench 99` for the safe benchmark. Use `AI_BENCH_DIR=/path/to/previous/results axai-gpu bench 99` to resume matching benchmark configurations. Successful primary runs are skipped; reduced-workload retries are recorded separately. CPU fallback starts a new session and requires --device none. Android killing the entire Termux process cannot be recovered by this script. Installer checks GGUF header only; no full checksum verification. Version 1.1.0 source committed; end-to-end device testing pending.
