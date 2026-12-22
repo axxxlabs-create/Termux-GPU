@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -euo pipefail
 export LLAMA_ARG_REPACK=${LLAMA_ARG_REPACK:-0}
-VERSION=1.1.0
+VERSION=1.2.0
 : "${PREFIX:?Run inside Termux}"
 ROOT="$PREFIX/var/ai"
 ICD="$PREFIX/share/vulkan/icd.d/wrapper_icd.aarch64.json"
@@ -10,6 +10,47 @@ mkdir -p "$ROOT/models" "$ROOT/datasets" "$ROOT/benchmarks"
 gpu_env() { unset LD_PRELOAD VK_ICD_FILENAMES; export VK_DRIVER_FILES="$ICD"; }
 need() { command -v "$1" >/dev/null || { echo "Missing $1; run $0 install" >&2; exit 1; }; }
 check_model() { [[ -r "$MODEL" && $(head -c 4 "$MODEL") == GGUF ]] || { echo "Invalid or missing GGUF: $MODEL" >&2; exit 1; }; }
+profile_path() {
+  local key
+  key=$(printf '%s\n' "$(realpath "$MODEL")" "$(stat -c '%s:%Y' "$MODEL")" "$(uname -m)" "$(getprop ro.soc.model)" "$(dpkg-query -W llama-cpp llama-cpp-backend-vulkan 2>/dev/null || true)" "$LLAMA_ARG_REPACK" | sha256sum)
+  mkdir -p "$ROOT/profiles"
+  printf '%s/profiles/%s.tsv\n' "$ROOT" "${key%% *}"
+}
+tune() {
+  check_model; need llama-bench; gpu_env
+  local profile out mode t n score pp best=0 winner=cpu wt=2 gpu_ok=0
+  profile=$(profile_path)
+  out=$(mktemp -d "$ROOT/benchmarks/tune.XXXXXX")
+  if llama-cli --list-devices > "$out/devices.log" 2>&1 && grep -q 'Vulkan[0-9]' "$out/devices.log" && ! grep -Eqi 'llvmpipe|lavapipe|swiftshader' "$out/devices.log"; then gpu_ok=1; fi
+  printf 'mode\tthreads\tpp64\ttg32\n' > "$out/results.tsv"
+  for mode in cpu gpu; do
+    [[ "$mode" != gpu || "$gpu_ok" == 1 ]] || continue
+    for t in 1 2 3 4; do
+      (( t <= $(nproc) )) || continue
+      local extra=()
+      n=99
+      if [[ "$mode" == cpu ]]; then n=0; extra=(--device none); fi
+      echo "Testing $mode / $t threads" >&2
+      if llama-bench -m "$MODEL" -t "$t" -b 16 -ub 16 -p 64 -n 32 -r 2 -ngl "$n" "${extra[@]}" > "$out/$mode-$t.log" 2>&1; then
+        score=$(awk -F'|' '/tg32/ {v=$NF; v=$(NF-1); if(match(v,/[0-9]+([.][0-9]+)?/)){print substr(v,RSTART,RLENGTH); exit}}' "$out/$mode-$t.log")
+        pp=$(awk -F'|' '/pp64/ {v=$(NF-1); if(match(v,/[0-9]+([.][0-9]+)?/)){print substr(v,RSTART,RLENGTH); exit}}' "$out/$mode-$t.log")
+        if [[ "$score" =~ ^[0-9]+([.][0-9]+)?$ && "$pp" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+          printf '%s\t%s\t%s\t%s\n' "$mode" "$t" "$pp" "$score" >> "$out/results.tsv"
+          if awk -v a="$score" -v b="$best" 'BEGIN{exit !(a>b)}'; then best=$score; winner=$mode; wt=$t; fi
+        fi
+      else
+        echo "Failed: $mode/$t; see $out" >&2
+      fi
+      sleep "${AI_COOLDOWN:-30}"
+    done
+  done
+  awk -v a="$best" 'BEGIN{exit !(a>0)}' || { echo "No successful benchmark; existing profile retained" >&2; return 1; }
+  local tmp
+  tmp=$(mktemp "$profile.XXXXXX")
+  printf '%s\t%s\t%s\n' "$winner" "$wt" "$best" > "$tmp"
+  mv "$tmp" "$profile"
+  echo "Selected $winner / $wt threads / $best t/s; results: $out"
+}
 case "${1:-install}" in
  install|repair)
   LOG="$ROOT/install.log"
@@ -47,21 +88,25 @@ case "${1:-install}" in
     install -m 755 "$0" "$PREFIX/bin/axai-gpu"
   fi
   echo "Setup complete. Selected mode: $MODE. Model header checked; GPU mode requires short benchmark pass."
-  echo "Run: axai-gpu auto"
+  echo "Run: axai-gpu auto (first launch tunes CPU and GPU)"
   echo "Logs: $LOG" ;;
+ tune) tune ;;
+ profile) check_model; p=$(profile_path); if [[ -r "$p" ]]; then cat "$p"; else echo "Not tuned"; fi ;;
  auto)
-  shift
-  if [[ -r "$PREFIX/etc/axai/gpu.conf" ]] && grep -qx 'AI_MODE=gpu' "$PREFIX/etc/axai/gpu.conf"; then
-    if "$0" run "$@"; then exit 0; else
-      rc=$?
-      echo "GPU process failed ($rc) at $(date)" | tee -a "$ROOT/crashes.log" >&2
-      if [[ "$rc" == 130 || "$rc" == 143 ]]; then exit "$rc"; fi
-      echo "Restarting in CPU mode; chat history is not restored." >&2
-      exec "$0" cpu "$@"
-    fi
-  else
-    exec "$0" cpu "$@"
-  fi ;;
+  shift; check_model
+  p=$(profile_path)
+  if [[ ! -s "$p" ]]; then tune || echo "Tuning failed; using CPU default" >&2; fi
+  mode=cpu; threads=2
+  if [[ -s "$p" ]]; then IFS=$'\t' read -r mode threads score < "$p"; fi
+  [[ "$mode" == gpu || "$mode" == cpu ]] || exit 1
+  [[ "$threads" =~ ^[1-4]$ ]] || exit 1
+  first=cpu; second=run
+  if [[ "$mode" == gpu ]]; then first=run; second=cpu; fi
+  if AI_THREADS="${AI_THREADS:-$threads}" bash "$0" "$first" "$@"; then exit 0; else rc=$?; fi
+  printf '%s %s exit=%s model=%s\n' "$(date)" "$first" "$rc" "$MODEL" >> "$ROOT/crashes.log"
+  [[ "$rc" != 130 && "$rc" != 143 ]] || exit "$rc"
+  echo "Restarting on alternate backend; chat history not restored" >&2
+  AI_THREADS=2 bash "$0" "$second" "$@" ;;
  detect)
   gpu_env; need vulkaninfo; need llama-cli
   vulkaninfo --summary; llama-cli --list-devices ;;
@@ -103,7 +148,9 @@ case "${1:-install}" in
  help|*) cat <<'HELP'
 axai-gpu install     Install or repair packages, model and launcher
 axai-gpu repair      Repeat setup safely
-axai-gpu auto        Launch selected hardware mode
+axai-gpu auto        Tune if needed, launch fastest backend with fallback
+axai-gpu tune        Benchmark CPU/GPU with 1-4 threads
+axai-gpu profile     Show selected per-model profile
 axai-gpu detect      Identify Vulkan hardware
 axai-gpu models      List local GGUF models
 axai-gpu run         GPU interactive chat (99 layers)
